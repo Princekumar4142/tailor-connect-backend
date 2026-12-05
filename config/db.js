@@ -1,9 +1,10 @@
 const mongoose = require('mongoose');
 
 let isConnected = false;
+let connectPromise = null;
 
 const connectDB = async () => {
-  if (isConnected || mongoose.connection.readyState >= 1) {
+  if (isConnected || mongoose.connection.readyState === 1) {
     return;
   }
 
@@ -14,12 +15,16 @@ const connectDB = async () => {
   }
 
   try {
-    const conn = await mongoose.connect(mongoUri, {
-      serverSelectionTimeoutMS: 5000,
-    });
+    if (!connectPromise) {
+      connectPromise = mongoose.connect(mongoUri, {
+        serverSelectionTimeoutMS: 15000,
+      });
+    }
+    const conn = await connectPromise;
     isConnected = true;
     console.log(`MongoDB connected: ${conn.connection.host}`);
   } catch (err) {
+    connectPromise = null;
     console.error(`MongoDB connection error: ${err.message}`);
     if (!process.env.VERCEL) {
       process.exit(1);

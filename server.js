@@ -77,7 +77,13 @@ app.get('/', (req, res) => {
 });
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', message: 'Tailor Connect / ThreadCraft API is running' });
+  const mongoose = require('mongoose');
+  res.json({
+    status: 'ok',
+    message: 'Tailor Connect / ThreadCraft API is running',
+    dbConnected: mongoose.connection.readyState === 1,
+    dbName: mongoose.connection.name || null,
+  });
 });
 
 // Routes
