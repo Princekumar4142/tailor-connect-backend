@@ -17,6 +17,7 @@ const connectDB = async () => {
   try {
     if (!connectPromise) {
       connectPromise = mongoose.connect(mongoUri, {
+        dbName: process.env.MONGO_DB_NAME || 'tailorconnect',
         serverSelectionTimeoutMS: 15000,
       });
     }
