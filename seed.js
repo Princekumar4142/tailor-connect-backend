@@ -19,7 +19,16 @@ const run = async () => {
   await Fabric.deleteMany({});
   await MeasurementProfile.deleteMany({});
 
-  console.log('Creating demo customers...');
+  console.log('Creating demo customer & platform admin...');
+  await User.create({
+    name: 'Platform Admin',
+    email: 'admin@demo.com',
+    password: 'password123',
+    role: 'admin',
+    phone: '6201670460',
+    address: { street: 'TailorConnect HQ', city: 'Patna', state: 'Bihar', pincode: '800001' },
+  });
+
   const customer = await User.create({
     name: 'Riya Sharma',
     email: 'customer@demo.com',

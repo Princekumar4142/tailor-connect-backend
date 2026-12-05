@@ -11,13 +11,37 @@ const fabricRoutes = require('./routes/fabrics');
 const appointmentRoutes = require('./routes/appointments');
 const corporateRoutes = require('./routes/corporate');
 const measurementRoutes = require('./routes/measurements');
+const adminRoutes = require('./routes/admin');
+const User = require('./models/User');
 
 const app = express();
+
+let adminChecked = false;
+const ensureAdminExists = async () => {
+  if (adminChecked) return;
+  try {
+    const exists = await User.exists({ role: 'admin' });
+    if (!exists) {
+      await User.create({
+        name: 'Platform Admin',
+        email: 'admin@demo.com',
+        password: 'password123',
+        role: 'admin',
+        phone: '6201670460',
+        address: { city: 'Patna', state: 'Bihar' },
+      });
+    }
+    adminChecked = true;
+  } catch (err) {
+    // non-fatal during startup
+  }
+};
 
 // Middleware: ensure MongoDB is connected
 app.use(async (req, res, next) => {
   try {
     await connectDB();
+    await ensureAdminExists();
   } catch (err) {
     console.error('Database connection middleware error:', err);
   }
@@ -64,6 +88,7 @@ app.use('/api/fabrics', fabricRoutes);
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api/corporate', corporateRoutes);
 app.use('/api/measurements', measurementRoutes);
+app.use('/api/admin', adminRoutes);
 
 // 404 handler
 app.use((req, res) => {

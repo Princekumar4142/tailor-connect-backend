@@ -1,6 +1,7 @@
 const express = require('express');
 const Appointment = require('../models/Appointment');
-const { protect } = require('../middleware/auth');
+const Tailor = require('../models/Tailor');
+const { protect, authorize } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -33,15 +34,45 @@ router.post('/', protect, async (req, res) => {
 });
 
 // @route GET /api/appointments/my
-// @desc Get appointments for current user
+// @desc Get appointments for current customer OR tailor
 router.get('/my', protect, async (req, res) => {
   try {
-    const appointments = await Appointment.find({ customer: req.user._id })
-      .populate({ path: 'tailor', populate: { path: 'user', select: 'name phone' } })
-      .sort('-createdAt');
+    let appointments;
+    if (req.user.role === 'tailor') {
+      const tailorDoc = await Tailor.findOne({ user: req.user._id });
+      if (!tailorDoc) return res.json({ count: 0, appointments: [] });
+      appointments = await Appointment.find({ tailor: tailorDoc._id })
+        .populate('customer', 'name phone email address')
+        .sort('-createdAt');
+    } else if (req.user.role === 'admin') {
+      appointments = await Appointment.find()
+        .populate('customer', 'name phone email')
+        .populate({ path: 'tailor', populate: { path: 'user', select: 'name phone' } })
+        .sort('-createdAt');
+    } else {
+      appointments = await Appointment.find({ customer: req.user._id })
+        .populate({ path: 'tailor', populate: { path: 'user', select: 'name phone' } })
+        .sort('-createdAt');
+    }
     res.json({ count: appointments.length, appointments });
   } catch (err) {
     res.status(500).json({ message: 'Error fetching appointments', error: err.message });
+  }
+});
+
+// @route PUT /api/appointments/:id/status
+// @desc Tailor or Admin updates appointment status
+router.put('/:id/status', protect, authorize('tailor', 'admin'), async (req, res) => {
+  try {
+    const appointment = await Appointment.findByIdAndUpdate(
+      req.params.id,
+      { status: req.body.status },
+      { new: true, runValidators: true }
+    );
+    if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
+    res.json({ appointment });
+  } catch (err) {
+    res.status(400).json({ message: 'Error updating appointment', error: err.message });
   }
 });
 
