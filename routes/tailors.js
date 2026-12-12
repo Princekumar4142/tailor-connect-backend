@@ -77,15 +77,20 @@ router.get('/', async (req, res) => {
 
       const naturalNearby = filtered.filter((t) => t.distanceKm !== null && t.distanceKm <= maxRadiusKm);
 
-      // If no artisan currently sits within radiusKm and user hasn't picked a different city filter,
-      // project nearby local demo hub coordinates around user's GPS so startup evaluation works in any city.
-      if (naturalNearby.length === 0 && !city && filtered.length > 0) {
+      // Ensure visitors anywhere see a full neighborhood showcase of tailors around their GPS:
+      // real/matched tailors within radiusKm stay at true distance; extra demo hubs fill remaining slots nearby.
+      if (naturalNearby.length < 4 && !city && filtered.length > 0) {
         usedDemoProximity = true;
-        filtered = filtered.map((t, idx) => {
-          const [dLat, dLng] = DEMO_OFFSETS_DEG[idx % DEMO_OFFSETS_DEG.length];
+        let offsetIdx = 0;
+        filtered = filtered.map((t) => {
+          if (t.distanceKm !== null && t.distanceKm <= maxRadiusKm) {
+            return t;
+          }
+          const [dLat, dLng] = DEMO_OFFSETS_DEG[offsetIdx % DEMO_OFFSETS_DEG.length];
+          offsetIdx += 1;
           const pLat = userLat + dLat;
           const pLng = userLng + dLng;
-          const dKm = Math.max(0.6, haversineKm(userLat, userLng, pLat, pLng));
+          const dKm = Math.max(0.8, haversineKm(userLat, userLng, pLat, pLng));
           return {
             ...t,
             distanceKm: dKm,
