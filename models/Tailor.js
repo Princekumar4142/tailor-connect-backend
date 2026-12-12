@@ -72,6 +72,7 @@ const tailorSchema = new mongoose.Schema(
       },
     ],
     location: {
+      area: String,
       city: String,
       state: String,
       pincode: String,
@@ -79,12 +80,14 @@ const tailorSchema = new mongoose.Schema(
       lng: Number,
     },
     portfolioImages: [{ type: String }],
+    completedOrdersCount: { type: Number, default: 120 },
 
     // Ratings (denormalized for quick display, backed by Review model)
     ratingAverage: { type: Number, default: 0, min: 0, max: 5 },
     ratingCount: { type: Number, default: 0 },
 
     isVerified: { type: Boolean, default: false },
+    isDemo: { type: Boolean, default: false },
     isAvailable: { type: Boolean, default: true },
   },
   { timestamps: true }

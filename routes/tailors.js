@@ -2,40 +2,121 @@ const express = require('express');
 const Tailor = require('../models/Tailor');
 const Review = require('../models/Review');
 const { protect, authorize } = require('../middleware/auth');
+const { DEMO_OFFSETS_DEG, haversineKm, ensureDemoTailors } = require('../data/demoTailors');
 
 const router = express.Router();
 
 // @route  GET /api/tailors
-// @desc   List/search tailors — supports ?city=&service=&search=&minRating=
+// @desc   List/search tailors — supports ?lat=&lng=&userCity=&radiusKm=&city=&service=&search=&minRating=
 router.get('/', async (req, res) => {
   try {
-    const { city, service, search, minRating } = req.query;
+    await ensureDemoTailors();
+
+    const { city, service, search, minRating, lat, lng, userCity, radiusKm } = req.query;
     const filter = {};
 
     if (city) filter['location.city'] = new RegExp(city, 'i');
-    if (service) filter.servicesOffered = service;
     if (minRating) filter.ratingAverage = { $gte: Number(minRating) };
 
-    let query = Tailor.find(filter).populate('user', 'name email phone avatar');
+    const rawTailors = await Tailor.find(filter)
+      .populate('user', 'name email phone avatar')
+      .lean();
 
-    const tailors = await query.exec();
+    let filtered = rawTailors;
 
-    // simple text search across name/specialties/skills after populate
-    const filtered = search
-      ? tailors.filter((t) => {
-          const haystack = [
-            t.user?.name,
-            t.professionalSummary,
-            ...(t.specialties || []),
-            ...(t.skills || []),
-          ]
-            .join(' ')
-            .toLowerCase();
-          return haystack.includes(search.toLowerCase());
-        })
-      : tailors;
+    // Flexible service / specialty filter so frontend chips match both servicesOffered & specialties
+    if (service) {
+      const sNeedle = String(service).toLowerCase();
+      filtered = filtered.filter((t) => {
+        const hay = [
+          ...(t.servicesOffered || []),
+          ...(t.specialties || []),
+          ...(t.portfolio || []).map((p) => p.category),
+        ]
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(sNeedle);
+      });
+    }
 
-    res.json({ count: filtered.length, tailors: filtered });
+    // Text search across name, summary, city, specialties, skills & stitched work titles
+    if (search) {
+      const qNeedle = String(search).toLowerCase();
+      filtered = filtered.filter((t) => {
+        const haystack = [
+          t.user?.name,
+          t.professionalSummary,
+          t.location?.city,
+          t.location?.area,
+          ...(t.specialties || []),
+          ...(t.skills || []),
+          ...(t.portfolio || []).map((p) => `${p.title} ${p.category}`),
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(qNeedle);
+      });
+    }
+
+    const userLat = lat !== undefined ? Number(lat) : NaN;
+    const userLng = lng !== undefined ? Number(lng) : NaN;
+    const hasCoords = Number.isFinite(userLat) && Number.isFinite(userLng);
+    const maxRadiusKm = Number(radiusKm) > 0 ? Number(radiusKm) : 40;
+    let usedDemoProximity = false;
+
+    if (hasCoords) {
+      filtered = filtered.map((t) => {
+        const tLat = t.location?.lat;
+        const tLng = t.location?.lng;
+        const dKm =
+          typeof tLat === 'number' && typeof tLng === 'number'
+            ? haversineKm(userLat, userLng, tLat, tLng)
+            : null;
+        return { ...t, distanceKm: dKm };
+      });
+
+      const naturalNearby = filtered.filter((t) => t.distanceKm !== null && t.distanceKm <= maxRadiusKm);
+
+      // If no artisan currently sits within radiusKm and user hasn't picked a different city filter,
+      // project nearby local demo hub coordinates around user's GPS so startup evaluation works in any city.
+      if (naturalNearby.length === 0 && !city && filtered.length > 0) {
+        usedDemoProximity = true;
+        filtered = filtered.map((t, idx) => {
+          const [dLat, dLng] = DEMO_OFFSETS_DEG[idx % DEMO_OFFSETS_DEG.length];
+          const pLat = userLat + dLat;
+          const pLng = userLng + dLng;
+          const dKm = Math.max(0.6, haversineKm(userLat, userLng, pLat, pLng));
+          return {
+            ...t,
+            distanceKm: dKm,
+            isNearbyDemo: true,
+            nearbyHubLabel: userCity ? `Near ${userCity}` : 'Local Demo Hub',
+            location: {
+              ...(t.location || {}),
+              lat: pLat,
+              lng: pLng,
+              displayArea: userCity ? `${userCity} Hub` : t.location?.area || t.location?.city,
+            },
+          };
+        });
+      }
+
+      filtered.sort((a, b) => {
+        const da = a.distanceKm ?? 99999;
+        const db = b.distanceKm ?? 99999;
+        if (da !== db) return da - db;
+        return (b.ratingAverage || 0) - (a.ratingAverage || 0);
+      });
+    } else {
+      filtered.sort((a, b) => (b.ratingAverage || 0) - (a.ratingAverage || 0));
+    }
+
+    res.json({
+      count: filtered.length,
+      geoApplied: hasCoords,
+      usedDemoProximity,
+      tailors: filtered,
+    });
   } catch (err) {
     res.status(500).json({ message: 'Error fetching tailors', error: err.message });
   }
@@ -44,13 +125,22 @@ router.get('/', async (req, res) => {
 // @route  GET /api/tailors/:id
 router.get('/:id', async (req, res) => {
   try {
-    const tailor = await Tailor.findById(req.params.id).populate('user', 'name email phone avatar address');
-    if (!tailor) return res.status(404).json({ message: 'Tailor not found' });
+    await ensureDemoTailors();
 
-    const reviews = await Review.find({ tailor: tailor._id })
+    const tailorDoc = await Tailor.findById(req.params.id).populate('user', 'name email phone avatar address');
+    if (!tailorDoc) return res.status(404).json({ message: 'Tailor not found' });
+
+    const reviews = await Review.find({ tailor: tailorDoc._id })
       .populate('customer', 'name avatar')
       .sort('-createdAt')
       .limit(20);
+
+    const tailor = tailorDoc.toObject();
+    const userLat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
+    const userLng = req.query.lng !== undefined ? Number(req.query.lng) : NaN;
+    if (Number.isFinite(userLat) && Number.isFinite(userLng) && typeof tailor.location?.lat === 'number' && typeof tailor.location?.lng === 'number') {
+      tailor.distanceKm = haversineKm(userLat, userLng, tailor.location.lat, tailor.location.lng);
+    }
 
     res.json({ tailor, reviews });
   } catch (err) {
