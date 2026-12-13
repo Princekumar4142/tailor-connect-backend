@@ -1,9 +1,11 @@
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const { body, validationResult } = require('express-validator');
+const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
 const Tailor = require('../models/Tailor');
 const { protect } = require('../middleware/auth');
+const { sendWelcomeEmail } = require('../utils/mailer');
 
 const router = express.Router();
 
@@ -53,6 +55,8 @@ router.post(
         await Tailor.create({ user: user._id, servicesOffered: [], skills: [] });
       }
 
+      sendWelcomeEmail({ name: user.name, email: user.email, role: user.role }).catch(() => {});
+
       const token = signToken(user._id);
       res.status(201).json({ token, user: sanitizeUser(user) });
     } catch (err) {
@@ -60,6 +64,75 @@ router.post(
     }
   }
 );
+
+// @route  POST /api/auth/google
+// @desc   Sign in / Sign up using Google Identity token (credential) or OAuth code
+router.post('/google', async (req, res) => {
+  try {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+    if (!clientId) {
+      return res.status(503).json({ message: 'Google OAuth Client ID is not configured' });
+    }
+
+    const { credential, code, redirectUri, role } = req.body;
+    if (!credential && !code) {
+      return res.status(400).json({ message: 'Google credential token or code is required' });
+    }
+
+    const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri || 'postmessage');
+    let idToken = credential;
+    if (!idToken && code) {
+      const { tokens } = await oauthClient.getToken(code);
+      idToken = tokens?.id_token;
+    }
+
+    const ticket = await oauthClient.verifyIdToken({
+      idToken,
+      audience: clientId,
+    });
+    const payload = ticket.getPayload();
+    if (!payload?.email) {
+      return res.status(400).json({ message: 'Google account did not supply an email address' });
+    }
+
+    const email = payload.email.toLowerCase();
+    let user = await User.findOne({ email });
+    let isNew = false;
+
+    if (!user) {
+      isNew = true;
+      const requestedRole = role === 'tailor' ? 'tailor' : 'customer';
+      user = await User.create({
+        name: payload.name || email.split('@')[0],
+        email,
+        googleId: payload.sub,
+        authProvider: 'google',
+        avatar: payload.picture || '',
+        role: requestedRole,
+        address: { city: 'Patna', state: 'Bihar' },
+      });
+
+      if (requestedRole === 'tailor') {
+        await Tailor.create({ user: user._id, servicesOffered: [], skills: [] });
+      }
+    } else if (!user.googleId || (!user.avatar && payload.picture)) {
+      user.googleId = user.googleId || payload.sub;
+      if (!user.avatar && payload.picture) user.avatar = payload.picture;
+      await user.save();
+    }
+
+    if (isNew) {
+      sendWelcomeEmail({ name: user.name, email: user.email, role: user.role }).catch(() => {});
+    }
+
+    const token = signToken(user._id);
+    res.json({ token, user: sanitizeUser(user), isNew });
+  } catch (err) {
+    console.error('Google auth error:', err.message);
+    res.status(401).json({ message: 'Google authentication failed', error: err.message });
+  }
+});
 
 // @route  POST /api/auth/login
 router.post(

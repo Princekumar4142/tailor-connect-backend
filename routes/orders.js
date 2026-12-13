@@ -2,6 +2,7 @@ const express = require('express');
 const Order = require('../models/Order');
 const Tailor = require('../models/Tailor');
 const { protect, authorize } = require('../middleware/auth');
+const { sendOrderConfirmationEmail, sendOrderStatusEmail } = require('../utils/mailer');
 
 const router = express.Router();
 
@@ -27,9 +28,10 @@ router.post('/', protect, authorize('customer'), async (req, res) => {
       expectedCompletionDate,
       price,
       pricingBreakdown,
+      payment,
     } = req.body;
 
-    const tailorDoc = await Tailor.findById(tailor);
+    const tailorDoc = await Tailor.findById(tailor).populate('user', 'name email');
     if (!tailorDoc) return res.status(404).json({ message: 'Tailor not found' });
 
     // Calculate default pricing breakdown if not supplied
@@ -43,6 +45,8 @@ router.post('/', protect, authorize('customer'), async (req, res) => {
       tax: Math.round(calculatedPrice * 0.05),
       total: calculatedPrice + (requestHomeMeasurement ? 199 : 0),
     };
+
+    const payMethod = payment?.method === 'razorpay' ? 'razorpay' : 'cod';
 
     const order = await Order.create({
       customer: req.user._id,
@@ -62,11 +66,25 @@ router.post('/', protect, authorize('customer'), async (req, res) => {
       referenceImages: referenceImages || [],
       price: breakdown.total || calculatedPrice,
       pricingBreakdown: breakdown,
+      payment: {
+        method: payMethod,
+        status: 'pending',
+      },
       expectedCompletionDate: expectedCompletionDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
       progressLog: [
-        { status: 'Pending', note: 'Order placed by customer — awaiting tailor review' },
+        { status: 'Pending', note: payMethod === 'razorpay' ? 'Order created — awaiting online Razorpay checkout' : 'Order placed by customer — awaiting tailor review' },
       ],
     });
+
+    if (payMethod !== 'razorpay') {
+      sendOrderConfirmationEmail({
+        customerEmail: req.user.email,
+        customerName: req.user.name,
+        tailorEmail: tailorDoc.user?.email,
+        tailorName: tailorDoc.user?.name,
+        order,
+      }).catch((e) => console.warn('Order email skipped:', e.message));
+    }
 
     res.status(201).json({ order, message: 'Order submitted successfully!' });
   } catch (err) {
@@ -156,12 +174,22 @@ router.get('/:id', protect, async (req, res) => {
 router.put('/:id/status', protect, authorize('tailor'), async (req, res) => {
   try {
     const { status, note } = req.body;
-    const order = await Order.findById(req.params.id);
+    const order = await Order.findById(req.params.id).populate('customer', 'name email');
     if (!order) return res.status(404).json({ message: 'Order not found' });
 
     order.status = status;
     order.progressLog.push({ status, note });
     await order.save();
+
+    if (order.customer?.email) {
+      sendOrderStatusEmail({
+        customerEmail: order.customer.email,
+        customerName: order.customer.name,
+        order,
+        status,
+        note,
+      }).catch(() => {});
+    }
 
     res.json({ order });
   } catch (err) {

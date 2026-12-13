@@ -2,6 +2,7 @@ const express = require('express');
 const Appointment = require('../models/Appointment');
 const Tailor = require('../models/Tailor');
 const { protect, authorize } = require('../middleware/auth');
+const { sendAppointmentConfirmationEmail } = require('../utils/mailer');
 
 const router = express.Router();
 
@@ -26,6 +27,19 @@ router.post('/', protect, async (req, res) => {
       notes: notes || '',
       status: 'Confirmed',
     });
+
+    let tailorName = 'TailorConnect Master Tailor';
+    if (tailor) {
+      const tDoc = await Tailor.findById(tailor).populate('user', 'name');
+      if (tDoc?.user?.name) tailorName = tDoc.user.name;
+    }
+
+    sendAppointmentConfirmationEmail({
+      customerEmail: req.user.email,
+      customerName: req.user.name,
+      tailorName,
+      appointment,
+    }).catch(() => {});
 
     res.status(201).json({ appointment, message: 'At-home measurement visit scheduled successfully' });
   } catch (err) {

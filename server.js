@@ -12,6 +12,8 @@ const appointmentRoutes = require('./routes/appointments');
 const corporateRoutes = require('./routes/corporate');
 const measurementRoutes = require('./routes/measurements');
 const adminRoutes = require('./routes/admin');
+const uploadRoutes = require('./routes/uploads');
+const paymentRoutes = require('./routes/payments');
 const User = require('./models/User');
 
 const app = express();
@@ -95,6 +97,8 @@ app.use('/api/appointments', appointmentRoutes);
 app.use('/api/corporate', corporateRoutes);
 app.use('/api/measurements', measurementRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/uploads', uploadRoutes);
+app.use('/api/payments', paymentRoutes);
 
 // 404 handler
 app.use((req, res) => {

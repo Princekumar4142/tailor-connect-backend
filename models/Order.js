@@ -46,6 +46,7 @@ const orderSchema = new mongoose.Schema(
       buttonType: String,
       pocketStyle: String,
       customMonogram: String,
+      snapshotUrl: String,
     },
 
     // Alteration items (from Slide 11, 12)
@@ -80,6 +81,16 @@ const orderSchema = new mongoose.Schema(
       type: String,
       enum: ['Pending', 'Accepted', 'In Progress', 'Ready', 'Delivered', 'Cancelled', 'Disputed'],
       default: 'Pending',
+    },
+
+    payment: {
+      method: { type: String, enum: ['razorpay', 'cod'], default: 'cod' },
+      status: { type: String, enum: ['pending', 'paid', 'failed'], default: 'pending' },
+      razorpayOrderId: String,
+      razorpayPaymentId: String,
+      razorpaySignature: String,
+      amountPaid: Number,
+      paidAt: Date,
     },
 
     // Dispute resolution
