@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const Razorpay = require('razorpay');
 const Order = require('../models/Order');
 const Tailor = require('../models/Tailor');
+const User = require('../models/User');
 const { protect, authorize } = require('../middleware/auth');
 const { sendOrderConfirmationEmail } = require('../utils/mailer');
 
@@ -18,13 +19,55 @@ function getRazorpayInstance() {
   });
 }
 
+function normalizeIndianWhatsApp(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length === 10) return { whatsappNumber: `91${digits}`, displayPhone: `+91 ${digits}` };
+  if (digits.length === 11 && digits.startsWith('0')) {
+    const ten = digits.slice(1);
+    return { whatsappNumber: `91${ten}`, displayPhone: `+91 ${ten}` };
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return { whatsappNumber: digits, displayPhone: `+91 ${digits.slice(2)}` };
+  }
+  return { whatsappNumber: '916201670460', displayPhone: '+91 6201670460' };
+}
+
 // @route  GET /api/payments/config
-// @desc   Public client config (Key IDs & Cloud name only, zero secrets)
-router.get('/config', (req, res) => {
+// @desc   Public client config (Key IDs, Cloud name & Admin WhatsApp contact only, zero secrets)
+router.get('/config', async (req, res) => {
+  let adminName = 'Pratik Raj';
+  let adminEmail = 'rajpratik440@gmail.com';
+  let rawPhone = '6201670460';
+
+  try {
+    const adminUser = await User.findOne({ role: 'admin' }).select('name phone email').lean();
+    if (adminUser) {
+      if (adminUser.name && adminUser.name.trim() && adminUser.name.trim() !== 'Platform Admin') {
+        adminName = adminUser.name.trim();
+      }
+      if (adminUser.phone && String(adminUser.phone).replace(/\D/g, '').length >= 10) {
+        rawPhone = adminUser.phone;
+      }
+      if (adminUser.email) {
+        adminEmail = adminUser.email;
+      }
+    }
+  } catch {
+    // Fallback gracefully to verified Pratik Raj admin contact details
+  }
+
+  const { whatsappNumber, displayPhone } = normalizeIndianWhatsApp(rawPhone);
+
   res.json({
     razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
     googleClientId: process.env.GOOGLE_CLIENT_ID || '',
     cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
+    adminContact: {
+      name: adminName,
+      phone: displayPhone,
+      whatsappNumber,
+      email: adminEmail,
+    },
   });
 });
 
