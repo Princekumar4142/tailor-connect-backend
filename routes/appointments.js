@@ -7,8 +7,8 @@ const { sendAppointmentConfirmationEmail } = require('../utils/mailer');
 const router = express.Router();
 
 // @route POST /api/appointments
-// @desc Book an at-home measurement visit
-router.post('/', protect, async (req, res) => {
+// @desc Book an at-home measurement visit (Customer login required)
+router.post('/', protect, authorize('customer'), async (req, res) => {
   try {
     const { date, timeSlot, garmentTypes, address, bringFabricSwatches, notes, tailor } = req.body;
 

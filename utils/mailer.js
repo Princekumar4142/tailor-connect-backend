@@ -1,9 +1,11 @@
 const nodemailer = require('nodemailer');
 
-const BRAND_FROM =
-  process.env.EMAIL_FROM ||
-  process.env.SMTP_FROM ||
-  'TailorConnect <no-reply@trackmapinnovations.in>';
+function normalizeBrandFrom(val) {
+  const raw = (val || 'TailorConnect <no-reply@trackmapinnovations.in>').replace(/^"|"$/g, '');
+  return raw.replace(/RoomNest/gi, 'TailorConnect');
+}
+
+const BRAND_FROM = normalizeBrandFrom(process.env.EMAIL_FROM || process.env.SMTP_FROM);
 const APP_URL = process.env.CLIENT_URL || 'https://tailorsconnects.vercel.app';
 
 let smtpTransporter = null;
@@ -25,20 +27,20 @@ function getSmtpTransporter() {
 
 function wrapHtml(title, subtitle, bodyHtml) {
   return `
-  <div style="font-family:Poppins,Arial,sans-serif;background:#F3F5F9;padding:28px 16px;color:#141726;">
-    <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #DFD9EA;">
-      <div style="background:linear-gradient(135deg,#3A1E58 0%,#5B2E8A 100%);padding:22px 26px;color:#FFFFFF;">
-        <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#CBBF81;font-weight:700;">TailorConnect</div>
+  <div style="font-family:Poppins,Arial,sans-serif;background:#F8FAFC;padding:28px 16px;color:#141726;">
+    <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #FECACA;">
+      <div style="background:linear-gradient(135deg,#991B1B 0%,#DC2626 100%);padding:22px 26px;color:#FFFFFF;">
+        <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#FDE68A;font-weight:700;">TailorConnect</div>
         <h1 style="margin:6px 0 4px;font-size:20px;font-weight:700;color:#FFFFFF;">${title}</h1>
-        <p style="margin:0;font-size:13px;color:#E8DFF2;">${subtitle}</p>
+        <p style="margin:0;font-size:13px;color:#FEE2E2;">${subtitle}</p>
       </div>
       <div style="padding:24px 26px;font-size:14px;line-height:1.6;color:#2E3546;">
         ${bodyHtml}
-        <div style="margin-top:22px;padding-top:16px;border-top:1px solid #EFECE6;font-size:12px;color:#61636D;">
-          <a href="${APP_URL}/dashboard" style="display:inline-block;background:#5B2E8A;color:#FFFFFF;text-decoration:none;padding:10px 20px;border-radius:999px;font-weight:600;margin-bottom:10px;">
-            Open TailorConnect Dashboard
+        <div style="margin-top:22px;padding-top:16px;border-top:1px solid #F1F5F9;font-size:12px;color:#64748B;">
+          <a href="${APP_URL}/dashboard" style="display:inline-block;background:#DC2626;color:#FFFFFF;text-decoration:none;padding:10px 20px;border-radius:999px;font-weight:600;margin-bottom:10px;">
+            Open TailorConnect
           </a>
-          <p style="margin:6px 0 0;">TailorConnect &middot; Custom Stitching, 3D Try-On &amp; Master Artisans</p>
+          <p style="margin:6px 0 0;">TailorConnect &middot; Custom Stitching, 3D Try-On &amp; Master Tailors</p>
         </div>
       </div>
     </div>
@@ -58,7 +60,7 @@ async function sendEmail({ to, subject, html, text }) {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          from: BRAND_FROM.replace(/^"|"$/g, ''),
+          from: BRAND_FROM,
           to: Array.isArray(to) ? to : [to],
           subject,
           html,
@@ -82,7 +84,7 @@ async function sendEmail({ to, subject, html, text }) {
   if (transporter) {
     try {
       const info = await transporter.sendMail({
-        from: (process.env.SMTP_FROM || BRAND_FROM).replace(/^"|"$/g, ''),
+        from: normalizeBrandFrom(process.env.SMTP_FROM || BRAND_FROM),
         to,
         subject,
         html,
@@ -96,6 +98,27 @@ async function sendEmail({ to, subject, html, text }) {
   }
 
   return { sent: false, reason: 'No email transport configured' };
+}
+
+async function sendRegistrationOtpEmail({ email, name, otp }) {
+  const safeName = name ? String(name).trim() : 'There';
+  const html = wrapHtml(
+    'Verify Your Email Address',
+    'Complete your TailorConnect registration',
+    `<p>Hi <strong>${safeName}</strong>,</p>
+     <p>Use the 6-digit verification code below to verify your email address and activate your TailorConnect account:</p>
+     <div style="margin:20px 0;padding:18px;border-radius:10px;background:#FEF2F2;border:1px solid #FECACA;text-align:center;">
+       <div style="font-size:11px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#991B1B;margin-bottom:6px;">Email Verification OTP</div>
+       <div style="font-size:32px;font-weight:800;letter-spacing:0.28em;color:#991B1B;font-family:monospace;">${otp}</div>
+     </div>
+     <p style="font-size:13px;color:#475569;">This OTP expires cleanly in <strong>10 minutes</strong>. If you did not request this code, please ignore this email.</p>`
+  );
+  return sendEmail({
+    to: email,
+    subject: `${otp} is your TailorConnect verification code`,
+    html,
+    text: `Your TailorConnect email verification code is ${otp}. Valid for 10 minutes.`,
+  });
 }
 
 async function sendWelcomeEmail({ name, email, role }) {
@@ -202,6 +225,7 @@ async function sendAppointmentConfirmationEmail({ customerEmail, customerName, t
 
 module.exports = {
   sendEmail,
+  sendRegistrationOtpEmail,
   sendWelcomeEmail,
   sendOrderConfirmationEmail,
   sendOrderStatusEmail,

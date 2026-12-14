@@ -24,6 +24,7 @@ const userSchema = new mongoose.Schema(
       pincode: String,
     },
     avatar: { type: String, default: '' },
+    emailVerified: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }

@@ -1,11 +1,12 @@
 const express = require('express');
 const CorporateInquiry = require('../models/CorporateInquiry');
+const { protect } = require('../middleware/auth');
 
 const router = express.Router();
 
 // @route POST /api/corporate
-// @desc Submit corporate bulk order inquiry
-router.post('/', async (req, res) => {
+// @desc Submit corporate bulk order inquiry (Authenticated user required)
+router.post('/', protect, async (req, res) => {
   try {
     const { companyName, contactPerson, email, phone, garmentType, quantity, targetDate, estimatedBudget, notes } = req.body;
 

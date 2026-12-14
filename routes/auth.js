@@ -1,13 +1,32 @@
 const express = require('express');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { body, validationResult } = require('express-validator');
-const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
 const Tailor = require('../models/Tailor');
+const EmailOtp = require('../models/EmailOtp');
 const { protect } = require('../middleware/auth');
-const { sendWelcomeEmail } = require('../utils/mailer');
+const { sendRegistrationOtpEmail, sendWelcomeEmail } = require('../utils/mailer');
 
 const router = express.Router();
+
+const OTP_SECRET = () => process.env.JWT_SECRET || 'tc-otp-fallback-secret';
+
+const hashOtp = (email, otp) =>
+  crypto
+    .createHmac('sha256', OTP_SECRET())
+    .update(`${String(email || '').toLowerCase().trim()}:${String(otp || '').trim()}`)
+    .digest('hex');
+
+const safeEqualHex = (hexA, hexB) => {
+  try {
+    const a = Buffer.from(hexA, 'hex');
+    const b = Buffer.from(hexB, 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+};
 
 const signToken = (id) =>
   jwt.sign({ id }, process.env.JWT_SECRET, {
@@ -22,10 +41,115 @@ const sanitizeUser = (user) => ({
   role: user.role,
   address: user.address,
   avatar: user.avatar,
+  emailVerified: Boolean(user.emailVerified),
 });
 
+// @route  POST /api/auth/send-otp
+// @desc   Generate & deliver 6-digit email verification OTP prior to registration
+router.post(
+  '/send-otp',
+  [body('email').isEmail().withMessage('Valid email is required')],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ message: errors.array()[0]?.msg || 'Valid email is required' });
+    }
+
+    try {
+      const email = req.body.email.toLowerCase().trim();
+      const name = String(req.body.name || '').trim();
+
+      const existingUser = await User.findOne({ email });
+      if (existingUser) {
+        return res.status(400).json({ message: 'Email is already registered. Please sign in instead.' });
+      }
+
+      const prevOtp = await EmailOtp.findOne({ email });
+      if (prevOtp?.lastSentAt && Date.now() - new Date(prevOtp.lastSentAt).getTime() < 25000) {
+        const waitSec = Math.ceil((25000 - (Date.now() - new Date(prevOtp.lastSentAt).getTime())) / 1000);
+        return res.status(429).json({ message: `Please wait ${waitSec}s before requesting a new OTP.` });
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const mailRes = await sendRegistrationOtpEmail({ email, name, otp });
+      if (!mailRes?.sent) {
+        return res.status(502).json({
+          message: 'Could not send verification email right now. Please verify your email address or try again.',
+        });
+      }
+
+      await EmailOtp.findOneAndUpdate(
+        { email },
+        {
+          otpHash: hashOtp(email, otp),
+          attempts: 0,
+          verified: false,
+          lastSentAt: new Date(),
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+        { upsert: true, new: true }
+      );
+
+      res.json({
+        message: '6-digit verification code sent to your email',
+        expiresInSeconds: 600,
+      });
+    } catch (err) {
+      res.status(500).json({ message: 'Error dispatching OTP email', error: err.message });
+    }
+  }
+);
+
+// @route  POST /api/auth/verify-otp
+// @desc   Verify email OTP and issue short-lived registration verification token
+router.post(
+  '/verify-otp',
+  [
+    body('email').isEmail().withMessage('Valid email is required'),
+    body('otp').trim().isLength({ min: 6, max: 6 }).withMessage('Enter the 6-digit verification code'),
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ message: errors.array()[0]?.msg || 'Invalid verification payload' });
+    }
+
+    try {
+      const email = req.body.email.toLowerCase().trim();
+      const otp = String(req.body.otp).trim();
+
+      const record = await EmailOtp.findOne({ email });
+      if (!record || record.expiresAt < new Date()) {
+        return res.status(400).json({ message: 'Verification OTP expired or not requested. Please resend OTP.' });
+      }
+      if (record.attempts >= 5) {
+        return res.status(429).json({ message: 'Too many wrong attempts. Please request a fresh OTP.' });
+      }
+
+      if (!safeEqualHex(hashOtp(email, otp), record.otpHash)) {
+        record.attempts += 1;
+        await record.save();
+        return res.status(400).json({ message: 'Invalid verification code. Please check your inbox.' });
+      }
+
+      record.verified = true;
+      await record.save();
+
+      const verificationToken = jwt.sign(
+        { purpose: 'email_otp_verify', email },
+        OTP_SECRET(),
+        { expiresIn: '15m' }
+      );
+
+      res.json({ verified: true, verificationToken, message: 'Email verified successfully' });
+    } catch (err) {
+      res.status(500).json({ message: 'OTP verification failed', error: err.message });
+    }
+  }
+);
+
 // @route  POST /api/auth/register
-// @desc   Register a customer or tailor
+// @desc   Register a customer or tailor (strictly requires verified Email OTP)
 router.post(
   '/register',
   [
@@ -37,18 +161,61 @@ router.post(
   async (req, res) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+      return res.status(400).json({ message: errors.array()[0]?.msg, errors: errors.array() });
     }
 
     try {
-      const { name, email, password, role, phone, address } = req.body;
+      const { name, password, role, phone, address, otp, verificationToken } = req.body;
+      const email = req.body.email.toLowerCase().trim();
 
       const existing = await User.findOne({ email });
       if (existing) {
         return res.status(400).json({ message: 'Email already registered' });
       }
 
-      const user = await User.create({ name, email, password, role, phone, address });
+      // Enforce Email OTP verification prior to creating account
+      const otpRecord = await EmailOtp.findOne({ email });
+      if (!otpRecord || otpRecord.expiresAt < new Date()) {
+        return res.status(400).json({ message: 'Please verify your email with a valid 6-digit OTP first.' });
+      }
+
+      let emailProofValid = false;
+      if (verificationToken) {
+        try {
+          const decoded = jwt.verify(verificationToken, OTP_SECRET());
+          if (decoded?.purpose === 'email_otp_verify' && decoded?.email === email && otpRecord.verified) {
+            emailProofValid = true;
+          }
+        } catch {
+          emailProofValid = false;
+        }
+      } else if (otp) {
+        if (otpRecord.attempts >= 5) {
+          return res.status(429).json({ message: 'Too many invalid OTP attempts. Please request a new OTP.' });
+        }
+        if (safeEqualHex(hashOtp(email, otp), otpRecord.otpHash)) {
+          emailProofValid = true;
+        } else {
+          otpRecord.attempts += 1;
+          await otpRecord.save();
+        }
+      }
+
+      if (!emailProofValid) {
+        return res.status(400).json({ message: 'Invalid or unverified Email OTP. Please check your verification code.' });
+      }
+
+      const user = await User.create({
+        name,
+        email,
+        password,
+        role,
+        phone,
+        address,
+        emailVerified: true,
+      });
+
+      await EmailOtp.deleteOne({ email }).catch(() => {});
 
       // Auto-create a bare Tailor profile so tailors can immediately be listed & edited
       if (role === 'tailor') {
@@ -65,75 +232,6 @@ router.post(
   }
 );
 
-// @route  POST /api/auth/google
-// @desc   Sign in / Sign up using Google Identity token (credential) or OAuth code
-router.post('/google', async (req, res) => {
-  try {
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-    if (!clientId) {
-      return res.status(503).json({ message: 'Google OAuth Client ID is not configured' });
-    }
-
-    const { credential, code, redirectUri, role } = req.body;
-    if (!credential && !code) {
-      return res.status(400).json({ message: 'Google credential token or code is required' });
-    }
-
-    const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri || 'postmessage');
-    let idToken = credential;
-    if (!idToken && code) {
-      const { tokens } = await oauthClient.getToken(code);
-      idToken = tokens?.id_token;
-    }
-
-    const ticket = await oauthClient.verifyIdToken({
-      idToken,
-      audience: clientId,
-    });
-    const payload = ticket.getPayload();
-    if (!payload?.email) {
-      return res.status(400).json({ message: 'Google account did not supply an email address' });
-    }
-
-    const email = payload.email.toLowerCase();
-    let user = await User.findOne({ email });
-    let isNew = false;
-
-    if (!user) {
-      isNew = true;
-      const requestedRole = role === 'tailor' ? 'tailor' : 'customer';
-      user = await User.create({
-        name: payload.name || email.split('@')[0],
-        email,
-        googleId: payload.sub,
-        authProvider: 'google',
-        avatar: payload.picture || '',
-        role: requestedRole,
-        address: { city: 'Patna', state: 'Bihar' },
-      });
-
-      if (requestedRole === 'tailor') {
-        await Tailor.create({ user: user._id, servicesOffered: [], skills: [] });
-      }
-    } else if (!user.googleId || (!user.avatar && payload.picture)) {
-      user.googleId = user.googleId || payload.sub;
-      if (!user.avatar && payload.picture) user.avatar = payload.picture;
-      await user.save();
-    }
-
-    if (isNew) {
-      sendWelcomeEmail({ name: user.name, email: user.email, role: user.role }).catch(() => {});
-    }
-
-    const token = signToken(user._id);
-    res.json({ token, user: sanitizeUser(user), isNew });
-  } catch (err) {
-    console.error('Google auth error:', err.message);
-    res.status(401).json({ message: 'Google authentication failed', error: err.message });
-  }
-});
-
 // @route  POST /api/auth/login
 router.post(
   '/login',
@@ -145,7 +243,8 @@ router.post(
     }
 
     try {
-      const { email, password } = req.body;
+      const email = req.body.email.toLowerCase().trim();
+      const { password } = req.body;
       const user = await User.findOne({ email }).select('+password');
       if (!user || !(await user.comparePassword(password))) {
         return res.status(401).json({ message: 'Invalid email or password' });
