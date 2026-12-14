@@ -107,6 +107,9 @@ router.get('/', async (req, res) => {
       }
 
       filtered.sort((a, b) => {
+        const demoA = a.isNearbyDemo ? 1 : 0;
+        const demoB = b.isNearbyDemo ? 1 : 0;
+        if (demoA !== demoB) return demoA - demoB;
         const da = a.distanceKm ?? 99999;
         const db = b.distanceKm ?? 99999;
         if (da !== db) return da - db;
